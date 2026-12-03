@@ -1,6 +1,6 @@
 [versions]
 kotlin = "2.4.21"
-lionweb = "1.4.6"
+lionweb = "1.6.1"
 kotest= "5.9.1"
 dokka = "2.2.0"
 jvm = "21"
