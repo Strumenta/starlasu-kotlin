@@ -330,6 +330,29 @@ enum class FaultTolerance {
 }
 
 /**
+ * A hook invoked by an [ASTTransformer] before transforming a source node. It returns `null` to let the regular
+ * transformation proceed, or the nodes (possibly none) to use as the result of the transformation of the source node.
+ *
+ * @see ASTTransformer.registerBeforeTransformation
+ */
+typealias BeforeTransformationHook = (
+    source: Any,
+    context: TransformationContext,
+    expectedType: KClass<out ASTNode>,
+) -> List<ASTNode>?
+
+/**
+ * A hook invoked by an [ASTTransformer] after a source node has been transformed into the given nodes.
+ *
+ * @see ASTTransformer.registerAfterTransformation
+ */
+typealias AfterTransformationHook = (
+    source: Any,
+    nodes: List<ASTNode>,
+    context: TransformationContext,
+) -> Unit
+
+/**
  * Implementation of a tree-to-tree transformation. For each source node type, we can register a factory that knows how
  * to create a transformed node. Then, this transformer can read metadata in the transformed node to recursively
  * transform and assign children.
@@ -381,8 +404,72 @@ open class ASTTransformer
             }
         }
 
+        private val beforeTransformationHooks = mutableListOf<BeforeTransformationHook>()
+        private val afterTransformationHooks = mutableListOf<AfterTransformationHook>()
+
+        /**
+         * Registers a hook that is invoked before the transformation of each source node, i.e., before looking up
+         * the transformation rule for it. The hook is not invoked for null sources.
+         *
+         * The hook returns `null` to let the regular transformation proceed. If it returns a list of nodes instead
+         * (possibly empty), those nodes are used as the result of the transformation of the source node: the remaining
+         * hooks registered with this method, the transformation rules, the default transformation and the hooks
+         * registered with [registerAfterTransformation] are all skipped for that source node. The hook is then fully
+         * responsible for the nodes it returns (e.g., for their origin and their children): the transformer only
+         * sets their parent.
+         *
+         * Several hooks can be registered: they are invoked in registration order, until one of them returns a
+         * non-null value.
+         *
+         * Typical usage: intercepting source nodes that should not go through the regular rules, reporting an issue
+         * and deciding which nodes they produce.
+         *
+         * ```kotlin
+         * transformer.registerBeforeTransformation { source, context, _ ->
+         *     if (source is MalformedThing) {
+         *         context.addIssue("Malformed thing", IssueSeverity.ERROR)
+         *         emptyList()
+         *     } else {
+         *         null
+         *     }
+         * }
+         * ```
+         */
+        fun registerBeforeTransformation(hook: BeforeTransformationHook) {
+            beforeTransformationHooks.add(hook)
+        }
+
+        /**
+         * Registers a hook that is invoked after a source node has been transformed, either by a transformation rule
+         * or by the default transformation. It receives the source node and the nodes produced for it (possibly none).
+         * It is not invoked for null sources, nor when a hook registered with [registerBeforeTransformation] provided
+         * the nodes.
+         *
+         * When the hook is invoked the nodes are complete: their children have been transformed (so the hooks have
+         * already been invoked for the descendants), the finalizer of the rule has been executed, and the origin has
+         * been assigned. In particular, with a [com.strumenta.starlasu.mapping.ParseTreeToASTTransformer] the nodes
+         * already have their parse tree origin, and therefore their position.
+         *
+         * Several hooks can be registered: they are all invoked, in registration order.
+         *
+         * Typical usage: setting something on the produced nodes from the source node, independently of the rule
+         * which produced them.
+         *
+         * ```kotlin
+         * transformer.registerAfterTransformation { source, nodes, _ ->
+         *     nodes.filterIsInstance<Documented>().forEach { it.documentation = documentationOf(source) }
+         * }
+         * ```
+         */
+        fun registerAfterTransformation(hook: AfterTransformationHook) {
+            afterTransformationHooks.add(hook)
+        }
+
         /**
          * Performs the transformation of a node and, recursively, its descendants.
+         *
+         * To customize the transformation of many source node types at once, prefer [registerBeforeTransformation]
+         * and [registerAfterTransformation] to overriding this method.
          */
         @JvmOverloads
         open fun transformIntoNodes(
@@ -396,6 +483,31 @@ open class ASTTransformer
             if (source is Collection<*>) {
                 throw Error("Mapping error: received collection when value was expected")
             }
+            for (hook in beforeTransformationHooks) {
+                val nodes = hook(source, context, expectedType)
+                if (nodes != null) {
+                    nodes.forEach { node -> node.parent = context.parent }
+                    return nodes
+                }
+            }
+            val nodes = transformSourceIntoNodes(source, context, expectedType)
+            afterTransformationHooks.forEach { hook -> hook(source, nodes, context) }
+            return nodes
+        }
+
+        /**
+         * The regular transformation of a non-null source node: it applies the transformation rule registered for
+         * the source node or, when there is none, the default transformation.
+         *
+         * It is invoked by [transformIntoNodes] after the hooks registered with [registerBeforeTransformation] and
+         * before the ones registered with [registerAfterTransformation]. Subclasses can override it to change how
+         * all nodes are produced (e.g., to assign an origin to them), without interfering with the hooks.
+         */
+        protected open fun transformSourceIntoNodes(
+            source: Any,
+            context: TransformationContext,
+            expectedType: KClass<out ASTNode>,
+        ): List<ASTNode> {
             val transform = getTransformationRule<Any, ASTNode>(source::class as KClass<Any>)
             val nodes: List<ASTNode>
             if (transform != null) {
