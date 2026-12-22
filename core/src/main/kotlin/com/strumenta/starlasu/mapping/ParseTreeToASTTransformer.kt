@@ -24,12 +24,17 @@ open class ParseTreeToASTTransformer
         faultTolerance: FaultTolerance = FaultTolerance.THROW_ONLY_ON_UNMAPPED,
     ) : ASTTransformer(faultTolerance) {
         /**
-         * Performs the transformation of a node and, recursively, its descendants. In addition to the overridden method,
-         * it also assigns the parseTreeNode to the AST node so that it can keep track of its position.
-         * However, a node factory can override the parseTreeNode of the nodes it creates (but not the parent).
+         * Performs the regular transformation of a node and, recursively, its descendants. In addition to the
+         * overridden method, it also assigns the parseTreeNode to the AST node so that it can keep track of its
+         * position. However, a node factory can override the parseTreeNode of the nodes it creates (but not the
+         * parent).
+         *
+         * Being part of the regular transformation, this happens after the hooks registered with
+         * [registerBeforeTransformation] and before the ones registered with [registerAfterTransformation], which
+         * therefore receive nodes with their origin and position already assigned.
          */
-        override fun transformIntoNodes(
-            source: Any?,
+        override fun transformSourceIntoNodes(
+            source: Any,
             context: TransformationContext,
             expectedType: KClass<out ASTNode>,
         ): List<ASTNode> {
@@ -48,18 +53,18 @@ open class ParseTreeToASTTransformer
                 }
                 return nodes
             }
-            val transformed = super.transformIntoNodes(source, context, expectedType)
-            return transformed
-                .map { node ->
-                    if (source is ParserRuleContext) {
-                        if (node.origin == null) {
-                            node.withParseTreeNode(source, context.source)
-                        } else if (node.position != null && node.source == null) {
-                            node.position!!.source = context.source
-                        }
-                    }
-                    return listOf(node)
-                }.flatten()
+            val transformed = super.transformSourceIntoNodes(source, context, expectedType)
+            // Note: only the first node is retained when several are produced. This is how this transformer has
+            // always behaved, and it is preserved here on purpose, to not alter the results of existing transformers.
+            val node = transformed.firstOrNull() ?: return emptyList()
+            if (source is ParserRuleContext) {
+                if (node.origin == null) {
+                    node.withParseTreeNode(source, context.source)
+                } else if (node.position != null && node.source == null) {
+                    node.position!!.source = context.source
+                }
+            }
+            return listOf(node)
         }
 
         override fun getSource(
