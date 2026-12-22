@@ -9,7 +9,7 @@ import com.strumenta.starlasu.model.Named
 import com.strumenta.starlasu.model.Node
 import com.strumenta.starlasu.model.ReferenceByName
 import io.lionweb.language.LionCoreBuiltins
-import io.lionweb.utils.LanguageValidator
+import io.lionweb.validation.LanguageValidator
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
